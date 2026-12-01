@@ -1,4 +1,4 @@
-﻿use advent_of_code_2026::{input, time};
+﻿use advent_of_code_2026::{input, time, time_part};
 
 fn part1(input: &str) -> u64 {
     0
@@ -8,10 +8,15 @@ fn part2(input: &str) -> u64 {
     0
 }
 
+fn get_input(input: &str) -> &str {
+    input
+}
+
 fn main() {
     let input = input!("input.txt");
-    time("Part 1", || part1(&input));
-    time("Part 2", || part2(&input));
+    let input = &time("Parse input", || get_input(&input));
+    time_part(1, || part1(input));
+    time_part(2, || part2(input));
 }
 
 #[cfg(test)]
@@ -19,12 +24,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_part1() {
-        assert_eq!(part1(&input!("test1.txt")), 0);
+    fn test_part1_1() {
+        assert_eq!(part1(&get_input(&input!("test1.txt"))), 0);
     }
 
     #[test]
-    fn test_part2() {
-        assert_eq!(part2(&input!("test1.txt")), 0);
+    fn test_part2_1() {
+        assert_eq!(part2(&get_input(&input!("test1.txt"))), 0);
     }
 }
