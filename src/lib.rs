@@ -7,8 +7,11 @@ macro_rules! input {
     ($name:expr) => {{
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(file!()).parent().unwrap().join($name);
-        std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()))
+        let input: String = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+        let input = input.strip_prefix('\u{FEFF}').unwrap_or(&*input);
+        let input = input.trim_end();
+        input.replace("\r\n", "\n")
     }};
 }
 
