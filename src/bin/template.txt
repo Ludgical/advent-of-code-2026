@@ -25,13 +25,15 @@ mod tests {
 
     #[test]
     fn test_part1_1() {
-        let input = &get_input(&input!("test1.txt"));
+        let input = input!("test1.txt");
+        let input = &get_input(&input);
         assert_eq!(part1(input), 0);
     }
 
     #[test]
     fn test_part2_1() {
-        let input = &get_input(&input!("test1.txt"));
+        let input = input!("test1.txt");
+        let input = &get_input(&input);
         assert_eq!(part2(input), 0);
     }
 }
