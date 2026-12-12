@@ -124,11 +124,11 @@ impl Statement {
     /// Inverse of calculate, gets the ids you could
     /// have started with in order to get a particular result.
     /// Uses ranges instead of single numbers.
-    fn inv_calculate_ranges(&self, ranges_after: Vec<Range>) -> Vec<Range> {
+    fn inv_calculate_ranges(&self, ids_after: Vec<Range>) -> Vec<Range> {
         let mut ids_before = Vec::new();
 
         // Going over every id, but the ids are in ranges
-        for range_after in ranges_after {
+        for range_after in ids_after {
             // Get the ids in the range that don't pass the condition.
             // The ids that don't pass will remain the same after the statement.
             let (_, fail) = self.condition.check_range(&range_after);
@@ -139,12 +139,12 @@ impl Statement {
                 ids_before.push(fail);
             }
 
-            // If you executed the instruction on these ranges, you would
-            // get back 'range_after' (execute(inv_execute(x)) == x)
+            // If you executed the instruction on 'range_before',
+            // you would get back 'range_after'
             let range_before = self.instruction.inv_execute(range_after);
 
             // The ids that pass the condition will become 'range_after'
-            // after being executer by the instruction
+            // after being executed by the instruction
             let (pass, _) = self.condition.check_range(&range_before);
 
             // Add the ids that passed to 'ids_before'
@@ -191,18 +191,17 @@ fn combine_ranges(ranges: &mut Vec<Range>) {
     let mut write = 0;
 
     for read in 0..ranges.len() {
-        let current = &ranges[read];
-
         // If the current range overlaps or is adjacent to
         // the range that is being modified
-        if write > 0 && current.start <= ranges[write - 1].end + 1 {
+        if write > 0 && ranges[read].start <= ranges[write - 1].end + 1 {
             // Change the end to the largest of the 2 ends
-            let highest_end = max(ranges[write - 1].end, current.end);
+            let highest_end = max(ranges[write - 1].end, ranges[read].end);
             ranges[write - 1].end = highest_end;
-        } else {
-            // If they don't overlap, nothing else can overlap
-            // with write because the ranges are sorted
-            // Read becomes the new write
+        }
+        // If they don't overlap
+        else {
+            // Nothing else can overlap with write because
+            // the ranges are sorted. Read becomes the new write
             ranges.swap(write, read);
             write += 1;
         }
