@@ -1,0 +1,3 @@
+﻿SOME is 1,2 from THING
+OTHER is at 4,11
+X is +1,-1 from OTHER
