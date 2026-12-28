@@ -1,21 +1,13 @@
-﻿use std::collections::{HashMap};
+﻿use std::collections::{HashMap, HashSet};
 use advent_of_code_2026::{input, time, time_part};
+
+type Connections = HashMap<(usize, usize), (usize, usize)>;
 
 const UP: u8 = 0b0001;
 const DOWN: u8 = 0b0010;
 const LEFT: u8 = 0b0100;
 const RIGHT: u8 = 0b1000;
 const DIRECTIONS: [u8; 4] = [UP, DOWN, LEFT, RIGHT];
-
-fn to_offset(direction: u8) -> (i32, i32) {
-    match direction {
-        UP => (0, -1),
-        DOWN => (0, 1),
-        LEFT => (-1, 0),
-        RIGHT => (1, 0),
-        _ => panic!("invalid direction"),
-    }
-}
 
 fn opposite_direction(direction: u8) -> u8 {
     match direction {
@@ -81,7 +73,7 @@ impl Tile {
 enum PropagationResult {
     Invalid,
     Unresolved,
-    Resolved(Tile),
+    Resolved,
 }
 
 fn part1(tiles: &mut Vec<Vec<Tile>>) -> u64 {
@@ -142,19 +134,34 @@ fn get_new_trace(directions: [bool; 4]) -> Option<Tile> {
 }
 
 fn part2(tiles: &mut Vec<Vec<Tile>>) -> u64 {
-    solve(tiles, &mut get_connections(tiles));
+    part1(tiles);
+
+    solve(tiles, &mut get_connections(tiles), None);
 
     get_time_of_board(tiles)
 }
 
 /// Connects all the traces by forming one loop, covering every tile on the board
-fn solve(tiles: &mut Vec<Vec<Tile>>,
-         connections: &mut HashMap<(usize, usize), (usize, usize)>) -> bool {
+fn solve(tiles: &mut Vec<Vec<Tile>>, connections: &mut Connections,
+         changed_tile: Option<(usize, usize)>) -> bool {
 
-    // Propagate all forced connections
-    // If the board is not valid, return false
-    if !propagate(tiles, connections) {
-        return false;
+    // Keep track of which damaged tiles have been visited
+    let mut visited_tiles = HashSet::new();
+
+    // If a tile was guessed
+    if let Some((changed_x, changed_y)) = changed_tile {
+        // The changed tile has been visited
+        visited_tiles.insert((changed_x, changed_y));
+
+        // Add every trace that can only be added in one way
+        if !propagate(tiles, connections, changed_x, changed_y, &mut visited_tiles) {
+            // If the board is not valid, make all the
+            // visited tiles damaged again and return false
+            for &(x, y) in visited_tiles.iter() {
+                tiles[x][y] = Tile::Damaged;
+            }
+            return false;
+        }
     }
 
     // If the board is solved, return true and stop recursing
@@ -162,93 +169,97 @@ fn solve(tiles: &mut Vec<Vec<Tile>>,
         return true;
     }
 
-    // Find a damaged tile with multiple possibilities
-    // If there is no damaged tile, return true and stop recursing
-    let Some((x, y)) = find_ambiguous_tile(tiles) else {
-        return is_solved(tiles);
-    };
+    // Find a damaged tile with multiple possible configurations
+    let (x, y) = find_ambiguous_tile(tiles);
 
     // Try each possible configuration of the tile at (x, y)
     for configuration in get_possible_configurations(tiles, x, y) {
-        let mut next = tiles.clone();
-        let mut next_connections = connections.clone();
+        let new_connections = &mut connections.clone();
 
-        // If adding the trace forms any loops unwanted loops, check the next configuration
-        if !check_new_trace_valid(tiles, &mut next_connections, x, y, configuration) {
+        // Try to add a trace with the configuration at (x, y)
+        // If adding the trace forms any unwanted loops, check the next configuration
+        if !try_add_trace(tiles, new_connections, x, y, configuration) {
             continue;
         }
-
-        next[x][y] = Tile::Trace(configuration);
 
         // Try to solve the board, assuming the newly added trace is correct
         // If the board gets solved, return true and stop recursing
         // If the board doesn't get solved, check the next configuration
-        if solve(&mut next, &mut next_connections) {
-            *tiles = next;
+        if solve(tiles, new_connections, Some((x, y))) {
             return true;
         }
     }
 
-    // The board has no solution
+    // The board is not valid, make all the
+    // visited tiles damaged again and return false
+    for &(x, y) in visited_tiles.iter() {
+        tiles[x][y] = Tile::Damaged;
+    }
     false
 }
 
-/// Returns whether the board is solved
+/// Returns whether the board is solved or not
 fn is_solved(tiles: &Vec<Vec<Tile>>, ) -> bool {
+    // Check if there are no damaged tiles on the board
     // We don't need to check if every trace creates one loop
-    // because we never create any closed loops
+    // because we never create any unwanted closed loops
     tiles.iter().flatten().all(|tile| !tile.is_damaged())
 }
 
 /// Replace all the damaged tiles that only have one possible configuration with a trace
-/// Returns whether the board is valid or not
-fn propagate(tiles: &mut Vec<Vec<Tile>>,
-             connections: &mut HashMap<(usize, usize), (usize, usize)>) -> bool {
+/// Returns whether the board is valid or not.
+fn propagate(
+    tiles: &mut Vec<Vec<Tile>>, connections: &mut Connections,
+    changed_x: usize, changed_y: usize, visited: &mut HashSet<(usize, usize)>) -> bool {
 
-    loop {
-        let mut changed = false;
+    // Check every tile around the changed tile
+    for direction in DIRECTIONS {
+        // Get the coordinates of the neighbor
+        let Some((x, y)) = get_neighbor(tiles, changed_x, changed_y, direction) else {
+            continue;
+        };
 
-        for x in 0..tiles.len() {
-            for y in 0..tiles[0].len() {
-                // If the tile isn't damaged, check the next tile
-                if !tiles[x][y].is_damaged() {
-                    continue;
-                }
+        // If the tile isn't damaged, check the next tile
+        if !tiles[x][y].is_damaged() {
+            continue;
+        }
 
-                let possible = get_possible(tiles, x, y);
-                let required = get_required(tiles, x, y);
+        // Add the neighbor to visited, if the neighbor was
+        // already in visited, we don't need to check it again
+        if !visited.insert((x, y)) {
+            continue;
+        }
 
-                // Try to replace this damaged tile with a trace
-                match get_forced_trace(tiles, connections, x, y, possible, required) {
+        // Try to replace this damaged tile with a trace
+        match try_add_forced_trace(tiles, connections, x, y) {
+            // If the board is invalid, return false
+            PropagationResult::Invalid => return false,
+            // If there is not enough information to tell which trace
+            // is correct, check another damaged trace on the board
+            PropagationResult::Unresolved => {}
+            // If the trace was added, propagate the tiles around the trace
+            PropagationResult::Resolved => {
+                if !propagate(tiles, connections, x, y, visited) {
                     // If the board is invalid, return false
-                    PropagationResult::Invalid => return false,
-                    // If there is not enough information to tell which trace
-                    // is correct, check the next damaged trace on the board
-                    PropagationResult::Unresolved => {}
-                    // If there was only one valid trace, replace the
-                    // damaged trace with the new trace
-                    PropagationResult::Resolved(trace) => {
-                        tiles[x][y] = trace;
-                        changed = true;
-                    }
+                    return false;
                 }
             }
         }
-
-        if !changed {
-            return true;
-        }
     }
+
+    true
 }
 
 /// Tries to add a trace at (x, y).
 /// If it's impossible to add a trace, return Invalid.
 /// If there is not enough information, return Unresolved.
-/// If there is only one way to add the trace,
-/// return Resolved with the configuration of the trace.
-fn get_forced_trace(tiles: &Vec<Vec<Tile>>,
-                    connections: &mut HashMap<(usize, usize), (usize, usize)>, x: usize, y: usize,
-                    possible: [bool; 4], required: [bool; 4]) -> PropagationResult {
+/// If there is only one way to add the trace, add the trace
+/// and return Resolved.
+fn try_add_forced_trace(tiles: &mut Vec<Vec<Tile>>, connections: &mut Connections,
+                        x: usize, y: usize) -> PropagationResult {
+
+    let possible = get_possible(tiles, x, y);
+    let required = get_required(tiles, x, y);
 
     let possible_count = possible.iter().filter(|&&b| b).count();
     let required_count = required.iter().filter(|&&b| b).count();
@@ -269,7 +280,7 @@ fn get_forced_trace(tiles: &Vec<Vec<Tile>>,
     if possible_count == 2 {
         new_trace_directions = bool_array_to_mask(possible);
     }
-    // Exactly two required connections means the tile is determined
+    // Exactly two required connections means both are forced
     else if required_count == 2 {
         new_trace_directions = bool_array_to_mask(required);
     }
@@ -280,46 +291,39 @@ fn get_forced_trace(tiles: &Vec<Vec<Tile>>,
 
     // If adding the trace doesn't create any loops, the trace is resolved
     // If adding the trace creates a closed loop, the board is invalid
-    if check_new_trace_valid(tiles, connections, x, y, new_trace_directions) {
-        PropagationResult::Resolved(Tile::Trace(new_trace_directions))
+    if try_add_trace(tiles, connections, x, y, new_trace_directions) {
+        PropagationResult::Resolved
     } else {
         PropagationResult::Invalid
     }
 }
 
-/// Returns whether adding a trace at (x, y) facing
-/// the directions will not form any new loops.
-/// If adding the trace is valid, connections will
-/// be updated as if the trace was added to the board.
-fn check_new_trace_valid(tiles: &Vec<Vec<Tile>>,
-                         connections: &mut HashMap<(usize, usize), (usize, usize)>,
-                         x: usize, y: usize, directions: u8) -> bool {
+/// Adds a trace at (x, y) facing the directions
+/// if doing so will not form any new loops.
+/// Both tiles and connections will be updated.
+/// Returns whether the trace was added or not
+fn try_add_trace(tiles: &mut Vec<Vec<Tile>>,
+                 connections: &mut Connections,
+                 x: usize, y: usize, directions: u8) -> bool {
 
-    // Every neighboring trace reachable from this tile
+    // Every trace directly reachable from (x, y)
     let neighbors: Vec<_> = DIRECTIONS.iter()
-        .filter(|&&d| directions & d != 0)
-        .filter_map(|&d| {
-            if is_free_trace(tiles, x, y, d) {
-                add_offset(tiles, x, y, to_offset(d))
-            } else {
-                None
-            }
-        })
+        .filter(|&&d| is_free_trace(tiles, x, y, d))
+        .map(|&d| get_neighbor(tiles, x, y, d).unwrap())
         .collect();
 
+    // Try to add the trace
     match neighbors.len() {
-        // No neighbors
         0 => {
-            // Create a new path
+            // Create a new path that starts and ends at (x, y)
             connections.insert((x, y), (x, y));
 
-            // Adding the trace is valid
-            true
+            // Add the new trace to the board
+            tiles[x][y] = Tile::Trace(directions);
         },
 
-        // 1 neighbor
         1 => {
-            // Connect to one existing path
+            // Connect (x, y) to an existing chain
             let neighbor = neighbors[0];
             let neighbor_end = *connections.get(&neighbor).unwrap();
 
@@ -328,57 +332,62 @@ fn check_new_trace_valid(tiles: &Vec<Vec<Tile>>,
             connections.insert((x, y), neighbor_end);
             connections.insert(neighbor_end, (x, y));
 
-            // Adding the trace is valid
-            true
+            // Add the new trace to the board
+            tiles[x][y] = Tile::Trace(directions);
         }
 
-        // 2 neighbors
         2 => {
-            // Merge two existing paths
+            // Use (x, y) to merge two existing chains
             let neighbor_1 = neighbors[0];
             let neighbor_2 = neighbors[1];
 
             let neighbor_1_end = *connections.get(&neighbor_1).unwrap();
             let neighbor_2_end = *connections.get(&neighbor_2).unwrap();
 
-            // If both neighbors are endpoints of the same loop,
+            // If both neighbors are endpoints of the same chain,
             // connecting the neighbors would close a loop
             if neighbor_1_end == neighbor_2 {
 
-                // If the length of connections is 2, every tile
-                // on the board creates one long chain.
-                // Closing this loop is fine, but if there is
-                // more than one chain on the board, it's not fine.
-                return if connections.len() == 2 {
-                    connections.remove(&neighbor_1);
-                    connections.remove(&neighbor_2);
-                    true
-                } else {
-                    false
+                // If there are multiple chains on the board,
+                // we have created an unwanted closed loop
+                if connections.len() > 2 {
+                    return false;
                 }
+
+                // If every trace on the board creates one long chain,
+                // closing the loop is fine
+                connections.clear();
+
+                // Add the new trace to the board
+                tiles[x][y] = Tile::Trace(directions);
             }
 
-            // n1_end --- n1 (x, y) n2 --- n2_end
-            // (x, y) connected the chains that started at neighbor_1 and neighbor_2.
-            // Neither of the 2 original chains exist anymore.
-            // The new chain goes between the endpoints of the original 2 chains
-            connections.remove(&neighbor_1);
-            connections.remove(&neighbor_2);
-            connections.insert(neighbor_1_end, neighbor_2_end);
-            connections.insert(neighbor_2_end, neighbor_1_end);
+            // The neighbors belong to different chains
+            else {
+                // n1_end --- n1 (x, y) n2 --- n2_end
+                // (x, y) connected the chains that started at neighbor_1 and neighbor_2.
+                // Neither of the 2 original chains exist anymore.
+                // The new chain goes between the endpoints of the original 2 chains
+                connections.remove(&neighbor_1);
+                connections.remove(&neighbor_2);
+                connections.insert(neighbor_1_end, neighbor_2_end);
+                connections.insert(neighbor_2_end, neighbor_1_end);
 
-            // Adding the trace is valid
-            true
+                // Add the new trace to the board
+                tiles[x][y] = Tile::Trace(directions);
+            }
         }
 
-        _ => false,
+        _ => panic!("A tile should not be able to reach more than 2 traces")
     }
+
+    true
 }
 
 /// Find a damaged tile with as few possible configurations as possible
-fn find_ambiguous_tile(tiles: &Vec<Vec<Tile>>) -> Option<(usize, usize)> {
+fn find_ambiguous_tile(tiles: &Vec<Vec<Tile>>) -> (usize, usize) {
     let mut best: Option<(usize, usize)> = None;
-    let mut min_options = usize::MAX;
+    let mut min_count = usize::MAX;
 
     for x in 0..tiles.len() {
         for y in 0..tiles[0].len() {
@@ -394,14 +403,14 @@ fn find_ambiguous_tile(tiles: &Vec<Vec<Tile>>) -> Option<(usize, usize)> {
 
             // If the new tile has fewer possibilities,
             // that tile is the new best tile
-            if count < min_options {
-                min_options = count;
+            if count < min_count {
+                min_count = count;
                 best = Some((x, y));
             }
         }
     }
 
-    best
+    best.unwrap()
 }
 
 /// Get every pair of directions the tile at (x, y) could have
@@ -418,24 +427,24 @@ fn get_possible_configurations(tiles: &Vec<Vec<Tile>>, x: usize, y: usize) -> Ve
                 continue;
             }
 
-            // Both required directions must be included
-            if (0..4).any(|k| required[k] && k != i && k != j) {
+            // In any required direction is not included, continue
+            if (0..4).any(|k| required[k] && i != k && j != k) {
                 continue;
             }
 
             // Add the 2 directions to the configurations
-            configurations.push((1 << i) | (1 << j));
+            configurations.push(DIRECTIONS[i] | DIRECTIONS[j]);
         }
     }
 
     configurations
 }
 
-/// Check if the tile at (x + offset.0, y + offset.1) is free, coming from (x, y)
+/// Check if it's possible to move in the given direction form (x, y)
 fn is_free(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, direction: u8) -> bool {
     // Get the coordinates of the tile, or
     // return false if the tile is out of bounds
-    let Some((new_x, new_y)) = add_offset(tiles, x, y, to_offset(direction)) else {
+    let Some((new_x, new_y)) = get_neighbor(tiles, x, y, direction) else {
         return false;
     };
 
@@ -443,24 +452,19 @@ fn is_free(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, direction: u8) -> bool {
     tiles[new_x][new_y].is_free(opposite_direction(direction))
 }
 
-/// Check if the tile at (x + offset.0, y + offset.1) is a trace and free coming from (x, y)
+/// Check if the tile in the given direction from (x, y)
+/// is a trace that the original tile goes into
 fn is_free_trace(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, direction: u8, ) -> bool {
     // Get the coordinates of the tile, or
     // return false if the tile is out of bounds
-    let Some((new_x, new_y)) = add_offset(tiles, x, y, to_offset(direction)) else {
+    let Some((new_x, new_y)) = get_neighbor(tiles, x, y, direction) else {
         return false;
     };
 
     let tile = &tiles[new_x][new_y];
 
-    // Check if the tile is a trace and get the directions
-    // If the tile is not a trace, return false
-    if !tile.is_trace() {
-        return false;
-    }
-
-    // Return whether the trace goes into the original tile
-    tile.is_free(opposite_direction(direction))
+    // Return whether the tile is a trace that goes into the original tile
+    tile.is_trace() && tile.is_free(opposite_direction(direction))
 }
 
 /// Get the directions the tile could go in
@@ -470,17 +474,25 @@ fn get_possible(tiles: &Vec<Vec<Tile>>, x: usize, y: usize) -> [bool; 4] {
     })
 }
 
-/// Get the directions the tile needs to go in
+/// Get the directions the tile is required to go in
 fn get_required(tiles: &Vec<Vec<Tile>>, x: usize, y: usize) -> [bool; 4] {
     DIRECTIONS.map(|direction| {
         is_free_trace(tiles, x, y, direction)
     })
 }
 
-/// Adds the offset to the coordinates and returns the new coordinates.
+/// Gets the coordinates of the tile in the given direction from (x, y).
 /// None if the new coordinates are out of bounds.
-fn add_offset(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, offset: (i32, i32))
-              -> Option<(usize, usize)> {
+fn get_neighbor(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, direction: u8)
+                -> Option<(usize, usize)> {
+
+    let offset = match direction {
+        UP => (0, -1),
+        DOWN => (0, 1),
+        LEFT => (-1, 0),
+        RIGHT => (1, 0),
+        _ => panic!("invalid direction"),
+    };
 
     // Get the new x and y coordinates
     let new_x = x as i32 + offset.0;
@@ -495,7 +507,7 @@ fn add_offset(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, offset: (i32, i32))
 }
 
 /// Map every trace that is at the end of a chain to the trace at the other end of the chain
-fn get_connections(tiles: &Vec<Vec<Tile>>) -> HashMap<(usize, usize), (usize, usize)> {
+fn get_connections(tiles: &Vec<Vec<Tile>>) -> Connections {
     let mut connections = HashMap::new();
 
     for x in 0..tiles.len() {
@@ -521,7 +533,7 @@ fn get_connections(tiles: &Vec<Vec<Tile>>) -> HashMap<(usize, usize), (usize, us
 
                 // Get the tile in the direction, if that tile
                 // is out of bounds, this is not the correct direction
-                let Some((new_x, new_y)) = add_offset(tiles, x, y, to_offset(direction)) else {
+                let Some((new_x, new_y)) = get_neighbor(tiles, x, y, direction) else {
                     return false;
                 };
 
@@ -550,7 +562,7 @@ fn get_connections(tiles: &Vec<Vec<Tile>>) -> HashMap<(usize, usize), (usize, us
 /// Returns the position of the last trace
 fn find_end(tiles: &Vec<Vec<Tile>>, x: usize, y: usize, direction: u8) -> (usize, usize) {
     // Get the position of the tile in the direction
-    let (new_x, new_y) = add_offset(tiles, x, y, to_offset(direction)).unwrap();
+    let (new_x, new_y) = get_neighbor(tiles, x, y, direction).unwrap();
 
     // If the tile is a trace, get its directions
     // If not, return the position of the current trace
